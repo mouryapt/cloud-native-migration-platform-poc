@@ -1,0 +1,203 @@
+name: CI — Cloud-Native Migration Platform
+
+on:
+  push:
+    branches: [main, develop, "feature/**", "fix/**"]
+  pull_request:
+    branches: [main, develop]
+
+env:
+  PYTHON_VERSION: "3.11"
+  AWS_REGION: eu-west-2
+
+jobs:
+  # -----------------------------------------------------------------------
+  # Python unit tests
+  # -----------------------------------------------------------------------
+  test:
+    name: Python Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run pytest with coverage
+        run: |
+          python -m pytest tests/ \
+            -v \
+            --tb=short \
+            --cov=migration \
+            --cov-report=term-missing \
+            --cov-report=xml:coverage.xml \
+            --junitxml=test-results.xml
+
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coverage-report
+          path: coverage.xml
+
+      - name: Upload test results
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-results
+          path: test-results.xml
+
+  # -----------------------------------------------------------------------
+  # Terraform validation (AWS)
+  # -----------------------------------------------------------------------
+  terraform-validate-aws:
+    name: Terraform Validate (AWS)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "~> 1.5"
+
+      - name: Terraform Format Check (AWS)
+        run: terraform fmt -check -recursive
+        working-directory: terraform/aws
+
+      - name: Terraform Init (AWS)
+        run: terraform init -backend=false
+        working-directory: terraform/aws
+
+      - name: Terraform Validate (AWS)
+        run: terraform validate
+        working-directory: terraform/aws
+
+  # -----------------------------------------------------------------------
+  # Terraform validation (GCP)
+  # -----------------------------------------------------------------------
+  terraform-validate-gcp:
+    name: Terraform Validate (GCP)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "~> 1.5"
+
+      - name: Terraform Format Check (GCP)
+        run: terraform fmt -check -recursive
+        working-directory: terraform/gcp
+
+      - name: Terraform Init (GCP)
+        run: terraform init -backend=false
+        working-directory: terraform/gcp
+
+      - name: Terraform Validate (GCP)
+        run: terraform validate
+        working-directory: terraform/gcp
+
+  # -----------------------------------------------------------------------
+  # Ansible linting
+  # -----------------------------------------------------------------------
+  ansible-lint:
+    name: Ansible Lint
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install ansible-lint
+        run: pip install ansible-lint
+
+      - name: Run ansible-lint
+        run: ansible-lint ansible/
+        continue-on-error: true  # non-blocking for POC
+
+  # -----------------------------------------------------------------------
+  # YAML linting for observability configs
+  # -----------------------------------------------------------------------
+  yaml-lint:
+    name: YAML Lint
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install yamllint
+        run: pip install yamllint
+
+      - name: Lint observability YAML
+        run: |
+          yamllint -d relaxed observability/prometheus_rules.yml
+          yamllint -d relaxed observability/alert_rules.yml
+          yamllint -d relaxed ansible/site.yml
+        continue-on-error: true
+
+  # -----------------------------------------------------------------------
+  # Security scan
+  # -----------------------------------------------------------------------
+  security:
+    name: Security Scan
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install bandit
+        run: pip install bandit
+
+      - name: Run bandit security scan
+        run: bandit -r migration/ -ll -f json -o bandit-report.json
+        continue-on-error: true
+
+      - name: Upload bandit report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bandit-report
+          path: bandit-report.json
+
+  # -----------------------------------------------------------------------
+  # Summary gate
+  # -----------------------------------------------------------------------
+  ci-gate:
+    name: CI Gate
+    runs-on: ubuntu-latest
+    needs: [test, terraform-validate-aws, terraform-validate-gcp]
+
+    steps:
+      - name: All required checks passed
+        run: echo "CI gate passed — all required jobs succeeded"

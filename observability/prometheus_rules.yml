@@ -1,0 +1,61 @@
+groups:
+  - name: cloud-native-migration.nodes
+    interval: 30s
+    rules:
+      - record: node:cpu_utilisation:ratio
+        expr: |
+          1 - avg without (cpu, mode) (
+            rate(node_cpu_seconds_total{mode="idle"}[5m])
+          )
+
+      - record: node:memory_utilisation:ratio
+        expr: |
+          1 - (
+            node_memory_MemAvailable_bytes /
+            node_memory_MemTotal_bytes
+          )
+
+      - record: node:disk_utilisation:ratio
+        expr: |
+          1 - (
+            node_filesystem_avail_bytes{fstype!="tmpfs"} /
+            node_filesystem_size_bytes{fstype!="tmpfs"}
+          )
+
+  - name: cloud-native-migration.kubernetes
+    interval: 30s
+    rules:
+      - record: namespace:pod_cpu_usage_seconds:rate5m
+        expr: |
+          sum by (namespace) (
+            rate(container_cpu_usage_seconds_total{container!=""}[5m])
+          )
+
+      - record: namespace:pod_memory_usage_bytes:avg
+        expr: |
+          sum by (namespace) (
+            container_memory_usage_bytes{container!=""}
+          )
+
+      - record: deployment:available_replicas:ratio
+        expr: |
+          kube_deployment_status_replicas_available /
+          kube_deployment_spec_replicas
+
+      - record: pod:container_restart_rate:rate5m
+        expr: |
+          rate(kube_pod_container_status_restarts_total[5m])
+
+  - name: cloud-native-migration.migration
+    interval: 60s
+    rules:
+      - record: migration:active_cutovers:count
+        expr: |
+          count(
+            kube_deployment_labels{label_migration_planner_generated="true"}
+          ) or vector(0)
+
+      - record: migration:healthy_deployments:ratio
+        expr: |
+          sum(kube_deployment_status_replicas_available{namespace="migration"}) /
+          sum(kube_deployment_spec_replicas{namespace="migration"})

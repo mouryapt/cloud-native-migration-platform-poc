@@ -1,0 +1,168 @@
+---
+# Linux Baseline Hardening Tasks
+# Implements CIS Benchmark Level 1 controls for Linux servers
+
+- name: Ensure required packages are installed
+  package:
+    name:
+      - curl
+      - wget
+      - vim
+      - htop
+      - net-tools
+      - nmap
+      - auditd
+      - fail2ban
+      - unattended-upgrades
+    state: present
+  when: ansible_os_family == "Debian"
+
+- name: Ensure required packages are installed (RedHat)
+  package:
+    name:
+      - curl
+      - wget
+      - vim
+      - htop
+      - net-tools
+      - nmap
+      - audit
+      - fail2ban
+    state: present
+  when: ansible_os_family == "RedHat"
+
+# SSH Hardening
+- name: Harden SSH configuration
+  lineinfile:
+    path: /etc/ssh/sshd_config
+    regexp: "{{ item.regexp }}"
+    line: "{{ item.line }}"
+    state: present
+    backup: true
+  loop:
+    - { regexp: '^#?PermitRootLogin', line: 'PermitRootLogin no' }
+    - { regexp: '^#?PasswordAuthentication', line: 'PasswordAuthentication no' }
+    - { regexp: '^#?X11Forwarding', line: 'X11Forwarding no' }
+    - { regexp: '^#?MaxAuthTries', line: 'MaxAuthTries 3' }
+    - { regexp: '^#?Protocol', line: 'Protocol 2' }
+    - { regexp: '^#?ClientAliveInterval', line: 'ClientAliveInterval 300' }
+    - { regexp: '^#?ClientAliveCountMax', line: 'ClientAliveCountMax 2' }
+    - { regexp: '^#?LoginGraceTime', line: 'LoginGraceTime 60' }
+    - { regexp: '^#?AllowTcpForwarding', line: 'AllowTcpForwarding no' }
+  notify: Restart sshd
+
+# Firewall setup
+- name: Install UFW (Debian/Ubuntu)
+  apt:
+    name: ufw
+    state: present
+  when: ansible_os_family == "Debian"
+
+- name: Set UFW default policies
+  ufw:
+    state: enabled
+    policy: deny
+    direction: incoming
+  when: ansible_os_family == "Debian"
+
+- name: Allow SSH through UFW
+  ufw:
+    rule: allow
+    port: "22"
+    proto: tcp
+  when: ansible_os_family == "Debian"
+
+# Kernel hardening via sysctl
+- name: Apply kernel security parameters
+  sysctl:
+    name: "{{ item.name }}"
+    value: "{{ item.value }}"
+    state: present
+    sysctl_file: /etc/sysctl.d/99-security.conf
+    reload: true
+  loop:
+    - { name: 'net.ipv4.ip_forward', value: '0' }
+    - { name: 'net.ipv4.conf.all.send_redirects', value: '0' }
+    - { name: 'net.ipv4.conf.default.send_redirects', value: '0' }
+    - { name: 'net.ipv4.conf.all.accept_source_route', value: '0' }
+    - { name: 'net.ipv4.conf.all.accept_redirects', value: '0' }
+    - { name: 'net.ipv4.conf.all.log_martians', value: '1' }
+    - { name: 'net.ipv4.tcp_syncookies', value: '1' }
+    - { name: 'kernel.randomize_va_space', value: '2' }
+    - { name: 'fs.suid_dumpable', value: '0' }
+
+# User and password policies
+- name: Set password aging policy
+  lineinfile:
+    path: /etc/login.defs
+    regexp: "{{ item.regexp }}"
+    line: "{{ item.line }}"
+  loop:
+    - { regexp: '^PASS_MAX_DAYS', line: 'PASS_MAX_DAYS   90' }
+    - { regexp: '^PASS_MIN_DAYS', line: 'PASS_MIN_DAYS   7' }
+    - { regexp: '^PASS_WARN_AGE', line: 'PASS_WARN_AGE   14' }
+
+# Disable unused filesystems
+- name: Disable unused filesystem types
+  copy:
+    dest: /etc/modprobe.d/disable-filesystems.conf
+    content: |
+      install cramfs /bin/true
+      install freevxfs /bin/true
+      install jffs2 /bin/true
+      install hfs /bin/true
+      install hfsplus /bin/true
+      install squashfs /bin/true
+      install udf /bin/true
+      install fat /bin/true
+      install vfat /bin/true
+    mode: "0644"
+
+# Audit daemon
+- name: Enable and start auditd
+  service:
+    name: "{{ 'auditd' if ansible_os_family == 'Debian' else 'auditd' }}"
+    state: started
+    enabled: true
+
+- name: Configure audit rules
+  copy:
+    dest: /etc/audit/rules.d/99-hardening.rules
+    content: |
+      # Audit privilege escalation
+      -w /etc/sudoers -p wa -k sudoers_changes
+      -w /etc/sudoers.d/ -p wa -k sudoers_changes
+
+      # Audit authentication events
+      -w /var/log/lastlog -p wa -k logins
+      -w /var/run/faillock/ -p wa -k logins
+
+      # Audit file deletions
+      -a always,exit -F arch=b64 -S unlink -S unlinkat -S rename -S renameat -F auid>=1000 -F auid!=4294967295 -k delete
+
+      # Audit system admin actions
+      -w /sbin/insmod -p x -k modules
+      -w /sbin/rmmod -p x -k modules
+      -w /sbin/modprobe -p x -k modules
+    mode: "0640"
+  notify: Restart auditd
+
+# Handlers defined inline via meta file — see handlers/main.yml
+# For this role the handlers are registered with notify directives above
+
+- name: Ensure fail2ban is running
+  service:
+    name: fail2ban
+    state: started
+    enabled: true
+  ignore_errors: true
+
+- name: Create MOTD banner
+  copy:
+    dest: /etc/motd
+    content: |
+      ******************************************************************************
+      *  WARNING: Authorised users only. All activity may be monitored.            *
+      *  Unauthorised access is strictly prohibited and subject to prosecution.    *
+      ******************************************************************************
+    mode: "0644"

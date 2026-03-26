@@ -1,0 +1,157 @@
+groups:
+  - name: cloud-native-migration.infrastructure.alerts
+    rules:
+      - alert: NodeHighCPUUtilisation
+        expr: node:cpu_utilisation:ratio > 0.85
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "Node {{ $labels.instance }} CPU usage above 85%"
+          description: "Node {{ $labels.instance }} CPU utilisation is {{ $value | humanizePercentage }} for more than 5 minutes."
+          runbook: "https://runbooks.internal/node-high-cpu"
+
+      - alert: NodeCriticalCPUUtilisation
+        expr: node:cpu_utilisation:ratio > 0.95
+        for: 2m
+        labels:
+          severity: critical
+          team: platform
+        annotations:
+          summary: "Node {{ $labels.instance }} CPU usage critical (>95%)"
+          description: "Node {{ $labels.instance }} CPU utilisation is {{ $value | humanizePercentage }}. Immediate action required."
+          runbook: "https://runbooks.internal/node-critical-cpu"
+
+      - alert: NodeHighMemoryUtilisation
+        expr: node:memory_utilisation:ratio > 0.85
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "Node {{ $labels.instance }} memory usage above 85%"
+          description: "Node {{ $labels.instance }} memory utilisation is {{ $value | humanizePercentage }}."
+          runbook: "https://runbooks.internal/node-high-memory"
+
+      - alert: NodeDiskSpaceLow
+        expr: node:disk_utilisation:ratio > 0.80
+        for: 10m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "Node {{ $labels.instance }} disk space below 20%"
+          description: "Node {{ $labels.instance }} disk {{ $labels.mountpoint }} is {{ $value | humanizePercentage }} full."
+          runbook: "https://runbooks.internal/node-disk-space"
+
+  - name: cloud-native-migration.kubernetes.alerts
+    rules:
+      - alert: DeploymentReplicasUnavailable
+        expr: deployment:available_replicas:ratio < 0.5
+        for: 5m
+        labels:
+          severity: critical
+          team: platform
+        annotations:
+          summary: "Deployment {{ $labels.deployment }} has fewer than 50% available replicas"
+          description: "Deployment {{ $labels.namespace }}/{{ $labels.deployment }} availability ratio is {{ $value | humanizePercentage }}."
+          runbook: "https://runbooks.internal/deployment-replicas"
+
+      - alert: PodCrashLooping
+        expr: pod:container_restart_rate:rate5m > 0.5
+        for: 5m
+        labels:
+          severity: critical
+          team: platform
+        annotations:
+          summary: "Pod {{ $labels.pod }} container {{ $labels.container }} is crash looping"
+          description: "Container {{ $labels.container }} in pod {{ $labels.pod }} is restarting at {{ $value | humanize }} restarts per second."
+          runbook: "https://runbooks.internal/pod-crash-loop"
+
+      - alert: PodNotReady
+        expr: kube_pod_status_ready{condition="false"} == 1
+        for: 10m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "Pod {{ $labels.pod }} is not ready"
+          description: "Pod {{ $labels.namespace }}/{{ $labels.pod }} has been in a non-ready state for more than 10 minutes."
+          runbook: "https://runbooks.internal/pod-not-ready"
+
+      - alert: HorizontalPodAutoscalerMaxReplicas
+        expr: |
+          kube_horizontalpodautoscaler_status_current_replicas ==
+          kube_horizontalpodautoscaler_spec_max_replicas
+        for: 15m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "HPA {{ $labels.horizontalpodautoscaler }} has reached max replicas"
+          description: "HPA {{ $labels.namespace }}/{{ $labels.horizontalpodautoscaler }} is at maximum replicas ({{ $value }}). Consider increasing max replicas or optimising the workload."
+
+      - alert: PersistentVolumeClaimPending
+        expr: kube_persistentvolumeclaim_status_phase{phase="Pending"} == 1
+        for: 5m
+        labels:
+          severity: warning
+          team: storage
+        annotations:
+          summary: "PVC {{ $labels.persistentvolumeclaim }} is stuck in Pending"
+          description: "PersistentVolumeClaim {{ $labels.namespace }}/{{ $labels.persistentvolumeclaim }} has been Pending for more than 5 minutes."
+          runbook: "https://runbooks.internal/pvc-pending"
+
+  - name: cloud-native-migration.migration.alerts
+    rules:
+      - alert: MigrationDeploymentUnhealthy
+        expr: migration:healthy_deployments:ratio < 0.8
+        for: 5m
+        labels:
+          severity: critical
+          team: migration
+        annotations:
+          summary: "Migration namespace deployment health below 80%"
+          description: "Only {{ $value | humanizePercentage }} of migration deployments are healthy. Possible failed migration cutover."
+          runbook: "https://runbooks.internal/migration-unhealthy"
+
+      - alert: MigrationNamespacePodRestartHigh
+        expr: |
+          sum(rate(kube_pod_container_status_restarts_total{namespace="migration"}[10m])) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+          team: migration
+        annotations:
+          summary: "High pod restart rate in migration namespace"
+          description: "Pods in the migration namespace are restarting frequently. This may indicate a failed migration."
+          runbook: "https://runbooks.internal/migration-restart"
+
+  - name: cloud-native-migration.eks.alerts
+    rules:
+      - alert: EKSNodeGroupScalingFailed
+        expr: |
+          kube_node_status_condition{condition="Ready",status="false"} == 1
+        for: 10m
+        labels:
+          severity: critical
+          team: platform
+        annotations:
+          summary: "EKS node {{ $labels.node }} is NotReady"
+          description: "EKS node {{ $labels.node }} has been NotReady for more than 10 minutes."
+          runbook: "https://runbooks.internal/eks-node-not-ready"
+
+      - alert: EKSClusterAPIServerLatencyHigh
+        expr: |
+          histogram_quantile(0.99,
+            rate(apiserver_request_duration_seconds_bucket[5m])
+          ) > 2
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "EKS API server 99th percentile latency above 2s"
+          description: "API server request latency p99 is {{ $value | humanizeDuration }}."
+          runbook: "https://runbooks.internal/eks-api-latency"

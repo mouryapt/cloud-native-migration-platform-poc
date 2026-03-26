@@ -1,0 +1,103 @@
+---
+# Master Ansible Playbook — Cloud-Native Migration Platform
+# Applies baseline hardening, Docker installation, and Kubernetes node prep
+# to all target hosts.
+
+- name: Apply Linux baseline hardening to all hosts
+  hosts: all
+  become: true
+  gather_facts: true
+  tags:
+    - baseline
+    - security
+
+  pre_tasks:
+    - name: Update apt cache (Debian/Ubuntu)
+      apt:
+        update_cache: true
+        cache_valid_time: 3600
+      when: ansible_os_family == "Debian"
+
+    - name: Update yum cache (RedHat/CentOS)
+      yum:
+        update_cache: true
+      when: ansible_os_family == "RedHat"
+
+  roles:
+    - role: linux-baseline
+
+  post_tasks:
+    - name: Verify sshd is running
+      service:
+        name: sshd
+        state: started
+        enabled: true
+
+- name: Install and configure Docker on container hosts
+  hosts: k8s_nodes
+  become: true
+  gather_facts: true
+  tags:
+    - docker
+    - containers
+
+  roles:
+    - role: docker-install
+
+  post_tasks:
+    - name: Verify Docker service is running
+      service:
+        name: docker
+        state: started
+        enabled: true
+
+    - name: Verify Docker is functional
+      command: docker info
+      register: docker_info
+      changed_when: false
+
+    - name: Display Docker version
+      debug:
+        msg: "Docker installed successfully on {{ inventory_hostname }}"
+
+- name: Prepare Kubernetes nodes
+  hosts: k8s_nodes
+  become: true
+  gather_facts: true
+  tags:
+    - kubernetes
+    - k8s
+
+  roles:
+    - role: k8s-node
+
+  post_tasks:
+    - name: Verify kubelet is configured
+      stat:
+        path: /etc/kubernetes
+      register: k8s_dir
+
+    - name: Display k8s prep status
+      debug:
+        msg: "Kubernetes node prep complete on {{ inventory_hostname }}"
+
+- name: Final validation across all hosts
+  hosts: all
+  become: false
+  gather_facts: false
+  tags:
+    - validation
+
+  tasks:
+    - name: Ping all hosts
+      ping:
+
+    - name: Check disk space
+      command: df -h /
+      register: disk_check
+      changed_when: false
+
+    - name: Display host summary
+      debug:
+        msg: "Host {{ inventory_hostname }} is ready. OS: {{ ansible_distribution }} {{ ansible_distribution_version }}"
+      when: ansible_distribution is defined

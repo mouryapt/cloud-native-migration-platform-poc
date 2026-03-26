@@ -1,0 +1,172 @@
+---
+# Kubernetes Node Preparation Tasks
+# Configures Linux hosts as Kubernetes worker nodes
+
+- name: Disable swap permanently
+  command: swapoff -a
+  changed_when: false
+
+- name: Remove swap from /etc/fstab
+  lineinfile:
+    path: /etc/fstab
+    regexp: '.*\sswap\s.*'
+    state: absent
+    backup: true
+
+- name: Load required kernel modules
+  modprobe:
+    name: "{{ item }}"
+    state: present
+  loop:
+    - overlay
+    - br_netfilter
+
+- name: Persist kernel modules across reboots
+  copy:
+    dest: /etc/modules-load.d/kubernetes.conf
+    content: |
+      overlay
+      br_netfilter
+    mode: "0644"
+
+- name: Apply Kubernetes network sysctl parameters
+  sysctl:
+    name: "{{ item.name }}"
+    value: "{{ item.value }}"
+    state: present
+    sysctl_file: /etc/sysctl.d/99-kubernetes.conf
+    reload: true
+  loop:
+    - { name: 'net.bridge.bridge-nf-call-iptables', value: '1' }
+    - { name: 'net.bridge.bridge-nf-call-ip6tables', value: '1' }
+    - { name: 'net.ipv4.ip_forward', value: '1' }
+
+# Install container runtime (containerd)
+- name: Install containerd prerequisites
+  package:
+    name:
+      - apt-transport-https
+      - ca-certificates
+      - curl
+      - gnupg
+    state: present
+  when: ansible_os_family == "Debian"
+
+- name: Create containerd configuration directory
+  file:
+    path: /etc/containerd
+    state: directory
+    mode: "0755"
+
+- name: Configure containerd with systemd cgroup driver
+  copy:
+    dest: /etc/containerd/config.toml
+    content: |
+      version = 2
+
+      [plugins]
+        [plugins."io.containerd.grpc.v1.cri"]
+          [plugins."io.containerd.grpc.v1.cri".containerd]
+            snapshotter = "overlayfs"
+            [plugins."io.containerd.grpc.v1.cri".containerd.runtimes]
+              [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runc]
+                runtime_type = "io.containerd.runc.v2"
+                [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runc.options]
+                  SystemdCgroup = true
+    mode: "0644"
+  notify: Restart containerd
+
+- name: Enable and start containerd
+  systemd:
+    name: containerd
+    state: started
+    enabled: true
+    daemon_reload: true
+  ignore_errors: true
+
+# Install kubeadm, kubelet, kubectl
+- name: Add Kubernetes GPG key (Debian/Ubuntu)
+  apt_key:
+    url: https://packages.cloud.google.com/apt/doc/apt-key.gpg
+    state: present
+  when: ansible_os_family == "Debian"
+
+- name: Add Kubernetes repository (Debian/Ubuntu)
+  apt_repository:
+    repo: "deb https://apt.kubernetes.io/ kubernetes-xenial main"
+    state: present
+    update_cache: true
+  when: ansible_os_family == "Debian"
+
+- name: Install Kubernetes components
+  package:
+    name:
+      - kubelet
+      - kubeadm
+      - kubectl
+    state: present
+  when: ansible_os_family == "Debian"
+
+- name: Hold Kubernetes packages at current version
+  dpkg_selections:
+    name: "{{ item }}"
+    selection: hold
+  loop:
+    - kubelet
+    - kubeadm
+    - kubectl
+  when: ansible_os_family == "Debian"
+
+- name: Enable kubelet service
+  systemd:
+    name: kubelet
+    enabled: true
+    daemon_reload: true
+
+# Configure kubelet
+- name: Create kubelet configuration directory
+  file:
+    path: /etc/kubernetes
+    state: directory
+    mode: "0755"
+
+- name: Create kubelet configuration file
+  copy:
+    dest: /etc/kubernetes/kubelet-config.yaml
+    content: |
+      apiVersion: kubelet.config.k8s.io/v1beta1
+      kind: KubeletConfiguration
+      cgroupDriver: systemd
+      containerLogMaxSize: 50Mi
+      containerLogMaxFiles: 5
+      maxPods: 110
+      rotateCertificates: true
+      serverTLSBootstrap: true
+      featureGates:
+        RotateKubeletServerCertificate: true
+    mode: "0644"
+
+- name: Configure crictl to use containerd
+  copy:
+    dest: /etc/crictl.yaml
+    content: |
+      runtime-endpoint: unix:///run/containerd/containerd.sock
+      image-endpoint: unix:///run/containerd/containerd.sock
+      timeout: 10
+      debug: false
+    mode: "0644"
+
+- name: Set node labels file
+  copy:
+    dest: /etc/kubernetes/node-labels
+    content: |
+      node.kubernetes.io/role=worker
+      migration-platform/managed=true
+    mode: "0644"
+
+- name: Display Kubernetes preparation summary
+  debug:
+    msg: >
+      Node {{ inventory_hostname }} is prepared for Kubernetes.
+      Swap: disabled, Kernel modules: loaded, Sysctl: configured,
+      Containerd: configured, Kubelet: installed.
